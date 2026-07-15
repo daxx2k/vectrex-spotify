@@ -8,16 +8,20 @@
 'install' sets up vectrex-audio (the RT binary) + vectrex-nowplaying (metadata
 sidecar), ordered before go-librespot so the FIFO reader owns the pipe first.
 It does NOT touch /etc/go-librespot/config.yml or state.json (Spotify auth).
+
+Paths and the Pi user come from config.json / env via pi_ssh.
 """
 from __future__ import annotations
 import argparse
+import re
+import shlex
 import sys
 from pathlib import Path
 
-from pi_ssh import connect, run, PASSWORD
+from pi_ssh import connect, run, sudo_prefix, USER, HOME_DIR
 
 ROOT = Path(__file__).resolve().parent
-HW = "/home/vectrex/pitrex/hello_world"
+HW = f"{HOME_DIR}/pitrex/hello_world"
 PITREX = "../pitrex/pitrex/build.raspbian"
 VECTREX = "../pitrex/vectrex/build.raspbian"
 OBJS = (
@@ -25,10 +29,12 @@ OBJS = (
     f"{VECTREX}/vectrexInterface.o {VECTREX}/osWrapper.o "
     f"{VECTREX}/baremetalUtil.o {VECTREX}/ini.o"
 )
-S = f"echo {PASSWORD} | sudo -S"
+_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")      # safe output binary name
+_LDFLAGS_RE = re.compile(r"^[A-Za-z0-9 _./+-]*$")  # safe-ish compiler flags
 
 # vectrex-audio.service: runs vectrex_av under SCHED_FIFO 20. VX_DRAW_MODE=always
 # draws title+artist while playing (mild buzz); switch to paused for 0 audio impact.
+# (__HOME__ is substituted with the configured Pi home directory.)
 VECTREX_AUDIO = """[Unit]
 Description=Vectrex AV bridge (Spotify FIFO -> DAC audio + CRT text + controls)
 # Must be up before go-librespot opens the pipe, else go-librespot gets ENXIO.
@@ -43,7 +49,7 @@ Environment=VX_DRAW_MODE=always
 Environment=VX_DRAW_HZ=25
 Environment=VX_BRIGHT=110
 Environment=VX_CTRL=1
-ExecStart=/usr/bin/chrt -f 20 /home/vectrex/vectrex_av /tmp/spotify.fifo
+ExecStart=/usr/bin/chrt -f 20 __HOME__/vectrex_av /tmp/spotify.fifo
 Restart=always
 RestartSec=2
 User=root
@@ -62,10 +68,10 @@ PartOf=vectrex-audio.service
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 /home/vectrex/nowplaying_poll.py
+ExecStart=/usr/bin/python3 __HOME__/nowplaying_poll.py
 Restart=always
 RestartSec=3
-User=vectrex
+User=__USER__
 
 [Install]
 WantedBy=multi-user.target
@@ -80,30 +86,43 @@ PartOf=vectrex-audio.service
 
 
 def build(src: str, outname: str, extra: str = "-lm") -> None:
+    if not _NAME_RE.match(outname):
+        raise SystemExit(f"unsafe output name: {outname!r} (allowed: A-Z a-z 0-9 . _ -)")
+    if not _LDFLAGS_RE.match(extra):
+        raise SystemExit(f"unsafe ldflags: {extra!r}")
+    if not (ROOT / src).is_file():
+        raise SystemExit(f"source not found: {src}")
+
     c = connect()
-    remote_c = f"{HW}/{Path(src).name}"
+    base = Path(src).name
+    remote_c = f"{HW}/{base}"
     print(f"=== upload {src} -> {remote_c} ===")
     sftp = c.open_sftp()
     sftp.put(str(ROOT / src), remote_c)
     sftp.close()
-    run(c, f"sed -i 's/\\r$//' {remote_c}")
+    run(c, f"sed -i 's/\\r$//' {shlex.quote(remote_c)}")
 
+    out_path = f"{HOME_DIR}/{outname}"
     print("=== compile ===")
     print(run(c,
-        f"cd {HW} && gcc -Ofast -I../pitrex/ -DPIZERO -DRPI0 "
-        f"-o /home/vectrex/{outname} {Path(src).name} {OBJS} {extra} "
-        f"&& echo COMPILE_OK && ls -la /home/vectrex/{outname}",
+        f"cd {shlex.quote(HW)} && gcc -Ofast -I../pitrex/ -DPIZERO -DRPI0 "
+        f"-o {shlex.quote(out_path)} {shlex.quote(base)} {OBJS} {extra} "
+        f"&& echo COMPILE_OK && ls -la {shlex.quote(out_path)}",
         timeout=180))
     c.close()
 
 
 def install_services() -> None:
     c = connect()
+    su = sudo_prefix(c)
+    va = VECTREX_AUDIO.replace("__HOME__", HOME_DIR)
+    np = NOWPLAYING.replace("__HOME__", HOME_DIR).replace("__USER__", USER)
+
     print("=== upload sidecar + unit files ===")
     sftp = c.open_sftp()
     sftp.put(str(ROOT / "nowplaying_poll.py"), "/tmp/nowplaying_poll.py")
-    for name, text in (("vectrex-audio.service", VECTREX_AUDIO),
-                       ("vectrex-nowplaying.service", NOWPLAYING),
+    for name, text in (("vectrex-audio.service", va),
+                       ("vectrex-nowplaying.service", np),
                        ("10-vectrex-order.conf", GL_DROPIN)):
         with sftp.open(f"/tmp/{name}", "w") as f:
             f.write(text)
@@ -111,31 +130,31 @@ def install_services() -> None:
 
     print("=== install files ===")
     print(run(c,
-        f"{S} cp /tmp/nowplaying_poll.py /home/vectrex/nowplaying_poll.py && "
-        f"{S} sed -i 's/\\r$//' /home/vectrex/nowplaying_poll.py && "
-        f"{S} cp /tmp/vectrex-audio.service /etc/systemd/system/vectrex-audio.service && "
-        f"{S} cp /tmp/vectrex-nowplaying.service /etc/systemd/system/vectrex-nowplaying.service && "
-        f"{S} mkdir -p /etc/systemd/system/go-librespot.service.d && "
-        f"{S} cp /tmp/10-vectrex-order.conf /etc/systemd/system/go-librespot.service.d/10-vectrex-order.conf && "
-        f"{S} systemctl daemon-reload && "
-        f"{S} systemctl enable vectrex-audio.service vectrex-nowplaying.service && "
+        f"{su} cp /tmp/nowplaying_poll.py {HOME_DIR}/nowplaying_poll.py && "
+        f"{su} sed -i 's/\\r$//' {HOME_DIR}/nowplaying_poll.py && "
+        f"{su} cp /tmp/vectrex-audio.service /etc/systemd/system/vectrex-audio.service && "
+        f"{su} cp /tmp/vectrex-nowplaying.service /etc/systemd/system/vectrex-nowplaying.service && "
+        f"{su} mkdir -p /etc/systemd/system/go-librespot.service.d && "
+        f"{su} cp /tmp/10-vectrex-order.conf /etc/systemd/system/go-librespot.service.d/10-vectrex-order.conf && "
+        f"{su} systemctl daemon-reload && "
+        f"{su} systemctl enable vectrex-audio.service vectrex-nowplaying.service && "
         f"echo INSTALL_OK"))
 
     print("=== verify auth state untouched ===")
-    print(run(c, f"{S} ls -la /etc/go-librespot/state.json; "
+    print(run(c, f"{su} ls -la /etc/go-librespot/state.json; "
                  f"grep -c interactive /etc/go-librespot/config.yml && echo interactive-ok"))
 
     print("=== restart chain (audio -> go-librespot via PartOf) ===")
-    run(c, f"{S} pkill -9 -x vectrex_av 2>/dev/null; sleep 1")
-    print(run(c, f"{S} systemctl restart vectrex-audio.service; sleep 3; "
-                 f"{S} systemctl restart vectrex-nowplaying.service; sleep 2; echo restarted"))
+    run(c, f"{su} pkill -9 -x vectrex_av 2>/dev/null; sleep 1")
+    print(run(c, f"{su} systemctl restart vectrex-audio.service; sleep 3; "
+                 f"{su} systemctl restart vectrex-nowplaying.service; sleep 2; echo restarted"))
 
     print("=== VERIFY ===")
     print(run(c, "systemctl is-active vectrex-audio.service go-librespot.service vectrex-nowplaying.service"))
     print(run(c, "ps -C vectrex_av -o pid=,rtprio=,comm=; ps -C go-librespot -o pid=,comm="))
     print(run(c, "ls -la /tmp/spotify.fifo"))
     print(run(c, "cat /tmp/vx_nowplaying.txt 2>/dev/null || echo '(no file yet)'"))
-    print(run(c, f"{S} journalctl -u vectrex-audio.service -n 12 --no-pager | tail -12"))
+    print(run(c, f"{su} journalctl -u vectrex-audio.service -n 12 --no-pager | tail -12"))
     c.close()
 
 

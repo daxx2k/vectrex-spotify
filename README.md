@@ -51,6 +51,9 @@ Use [Raspberry Pi Imager](https://www.raspberrypi.com/software/):
 ```bash
 cp config.template.json config.json      # config.json is gitignored — never committed
 ```
+The deploy scripts **read `config.json` at runtime** (`pi.hostname`, `pi.username`,
+`pi.password`, `spotify.deviceName`); environment variables override it.
+
 | Field | Example | Notes |
 |-------|---------|-------|
 | `wifi.ssid` / `wifi.password` / `wifi.country` | `YOUR_WIFI_SSID` / … / `GB` | your network |
@@ -63,9 +66,14 @@ cp config.template.json config.json      # config.json is gitignored — never c
 ```bash
 pip install -r requirements.txt
 ```
-`pi_ssh.py` reaches the Pi over mDNS (`vectrex-pi.local`) or IPv6 link-local. If mDNS is
+`pi_ssh.py` reaches the Pi over mDNS (`<hostname>.local`) or IPv6 link-local. If mDNS is
 flaky on Windows, set `VX_PI_ADDR="fe80::…%<ifindex>"` (find it with `ping vectrex-pi.local`).
-Override the login with `VX_PI_USER` / `VX_PI_PASS` if you changed it.
+
+**Authentication:** the Pi password comes from `config.json` (`pi.password`) or
+`VX_PI_PASS`; if neither is set, SSH **key/agent** auth is used. There is no built-in
+password. **Host keys are verified** against `known_hosts` — on the *first* connection to
+a new Pi, run once with `VX_SSH_TRUST=1` to trust-on-first-use (it prints and saves the
+key fingerprint); afterwards a changed key is rejected.
 
 ### 4. Deploy Spotify Connect (go-librespot)
 
@@ -138,8 +146,11 @@ transport actions, so the RT thread never blocks on the network.
 
 - **`config.json` is gitignored** — it holds your WiFi credentials and Pi login. Only
   `config.template.json` (placeholders) is tracked. Never commit real credentials.
-- The scripts default the Pi login to `vectrex` — **change it** and/or set
-  `VX_PI_USER` / `VX_PI_PASS` (`pi_ssh.py` reads them).
+- **No built-in password:** credentials come from `config.json` / `VX_PI_PASS`, or SSH
+  key/agent auth. Use a strong Pi password or keys.
+- **Host-key verification** is on by default (`known_hosts`); `VX_SSH_TRUST=1` enables
+  first-use trust. This prevents a rogue device from impersonating the Pi.
+- The `go-librespot` download is **SHA-256 verified** against a pinned checksum before install.
 - Spotify auth state lives on the Pi under `/etc/go-librespot/` and `/var/lib/go-librespot/`
   — it is never committed.
 

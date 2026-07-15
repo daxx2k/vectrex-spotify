@@ -87,10 +87,21 @@ def render(title: str, artist: str, status: str, ready: int) -> str:
 
 
 def write_atomic(text: str) -> None:
+    # Restrictive perms (0600): only the sidecar user (and root, i.e. the AV
+    # binary) can read the current-track info -- not every local account.
     tmp = OUT + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(tmp, OUT)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(tmp, 0o600)  # force perms regardless of umask
+        os.replace(tmp, OUT)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def main() -> None:

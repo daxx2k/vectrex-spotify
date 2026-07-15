@@ -1,13 +1,15 @@
 {
-  "_comment": "Copy to config.json and fill in your WiFi + Pi login (config.json is gitignored).",
+  "_comment": "Copy to config.json (gitignored) and fill in. The deploy scripts read pi.hostname/username/password and spotify.deviceName at runtime; env vars (VX_PI_HOST/USER/PASS) override these.",
   "wifi": {
+    "_comment": "Used only when preparing the SD card (Raspberry Pi Imager), not at runtime.",
     "ssid": "YOUR_WIFI_SSID",
     "password": "YOUR_WIFI_PASSWORD",
     "country": "GB"
   },
   "pi": {
-    "hostname": "vectrex-spotify",
-    "username": "pi",
+    "_comment": "hostname is resolved via mDNS as <hostname>.local; username also sets /home/<username>.",
+    "hostname": "vectrex-pi",
+    "username": "vectrex",
     "password": "CHOOSE_A_PASSWORD"
   },
   "spotify": {

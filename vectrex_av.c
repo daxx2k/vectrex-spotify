@@ -470,7 +470,14 @@ static void http_post(const char *path, const char *body) {
       "POST %s HTTP/1.1\r\nHost: %s:%d\r\nContent-Type: application/json\r\n"
       "Content-Length: %zu\r\nConnection: close\r\n\r\n%s",
       path, api_host, api_port, strlen(body), body);
-  if (n > 0) (void)!write(fd, req, (size_t)n);
+  if (n > 0 && n < (int)sizeof(req)) {           /* write-all: don't assume one write suffices */
+    size_t off = 0;
+    while (off < (size_t)n) {
+      ssize_t w = write(fd, req + off, (size_t)n - off);
+      if (w <= 0) break;
+      off += (size_t)w;
+    }
+  }
   char resp[128]; ssize_t g = read(fd, resp, sizeof(resp) - 1);
   if (g > 0) { resp[g] = '\0'; char *e = strchr(resp, '\r'); if (e) *e = '\0';
                fprintf(stderr, "CTRL POST %s -> %s\n", path, resp); }
@@ -833,6 +840,7 @@ int main(int argc, char **argv) {
   if ((e = getenv("VX_GAIN"))) GAIN = atof(e);
   if ((e = getenv("VX_RATE"))) OUT_RATE = atoi(e);
   if (OUT_RATE < 3000) OUT_RATE = 3000;
+  if (OUT_RATE > 48000) OUT_RATE = 48000;   /* clamp: absurd rates starve the CPU */
   long silence_ms = 150;
   if ((e = getenv("VX_IDLE_MUTE"))) idle_mute = atoi(e) ? 1 : 0;
   if ((e = getenv("VX_SILENCE_MS"))) silence_ms = atol(e);
@@ -886,7 +894,8 @@ int main(int argc, char **argv) {
   if ((e = getenv("VX_LOGO_DRAW_DIV"))) logo_draw_div = atoi(e);
   if (logo_draw_div < 1) logo_draw_div = 1;
   g_rot_x = (double)logo_tilt * (M_PI / 180.0);  /* seed persistent pitch so thickness shows */
-  if ((e = getenv("VX_VIZ_MODE"))) viz_mode = atoi(e) % VIZ_COUNT;
+  /* wrap into [0,VIZ_COUNT): C '%' keeps the sign, so normalize negatives too */
+  if ((e = getenv("VX_VIZ_MODE"))) viz_mode = ((atoi(e) % VIZ_COUNT) + VIZ_COUNT) % VIZ_COUNT;
   if ((e = getenv("VX_FILL_W"))) fill_w = atoi(e);
   if ((e = getenv("VX_XS_MAX"))) xs_max = atoi(e);
   if ((e = getenv("VX_XS_MIN"))) xs_min = atoi(e);

@@ -15,15 +15,22 @@ After that, go-librespot reconnects from the saved state on every boot.
 """
 from __future__ import annotations
 import argparse
+import re
+import shlex
 import sys
 import time
 
-from pi_ssh import connect, run, PASSWORD
+from pi_ssh import connect, run, sudo_prefix, cfg
 
-DEVICE_NAME = "Vectrex"
+DEVICE_NAME = cfg("spotify", "deviceName", "Vectrex")
 
-# On-Pi installer. Downloads the right go-librespot build for the CPU, writes a
-# zeroconf config + systemd unit, and starts the service.
+# Loopback OAuth redirect that go-librespot prints; anything else is rejected.
+_CALLBACK_RE = re.compile(r"^http://127\.0\.0\.1:\d{1,5}/login\?\S+$")
+
+# On-Pi installer. Downloads the right go-librespot build for the CPU, VERIFIES
+# its SHA-256, writes a zeroconf config + systemd unit, and starts the service.
+# NOTE: the checksums below are pinned to GO_LIBRESPOT_VERSION (v0.7.4). Bump both
+# together if you change the version.
 INSTALL_SH = r"""#!/bin/bash
 # Spotify Connect only (no Vectrex display). Pi Zero W ARMv6 via go-librespot.
 set -euo pipefail
@@ -58,16 +65,26 @@ apt-get install -y curl ca-certificates alsa-utils libasound2t64 libasound2 \
   libogg0 libvorbis0a libvorbisenc2 libflac12 2>/dev/null || \
   apt-get install -y curl ca-certificates alsa-utils
 
-# Pick the go-librespot binary for this CPU.
+# Pick the go-librespot binary + its pinned SHA-256 for this CPU (v0.7.4).
 case "$ARCH" in
-  armv6l|armv6|armv7l|armv7) GZ="go-librespot_linux_armv6_rpi.tar.gz" ;;
-  aarch64|arm64)             GZ="go-librespot_linux_arm64.tar.gz" ;;
+  armv6l|armv6|armv7l|armv7)
+    GZ="go-librespot_linux_armv6_rpi.tar.gz"
+    SHA="3b9c758a5d3802f65beec7da94861bfa27813566cf493e322ab6f4d7d34ca75a" ;;
+  aarch64|arm64)
+    GZ="go-librespot_linux_arm64.tar.gz"
+    SHA="62b6c7ebee6abb1f59fa3cf20a9374dd5e8c5c1ca5dab329dd312f66b59faa8d" ;;
   *) echo "Unsupported arch: $ARCH" >&2; exit 1 ;;
 esac
 
 URL="https://github.com/devgianlu/go-librespot/releases/download/${GO_LIBRESPOT_VERSION}/${GZ}"
 echo "Downloading $URL"
 curl -fsSL -o "/tmp/${GZ}" "$URL"
+if [[ "$GO_LIBRESPOT_VERSION" == "v0.7.4" ]]; then
+  echo "${SHA}  /tmp/${GZ}" | sha256sum -c - \
+    || { echo "SHA-256 mismatch for ${GZ} -- aborting" >&2; exit 1; }
+else
+  echo "WARNING: version overridden to ${GO_LIBRESPOT_VERSION}; pinned checksum not verified" >&2
+fi
 rm -rf /tmp/go-librespot-extract
 mkdir -p /tmp/go-librespot-extract "$INSTALL_DIR" "$CONFIG_DIR" "$STATE_DIR"
 tar -xzf "/tmp/${GZ}" -C /tmp/go-librespot-extract
@@ -163,14 +180,9 @@ def _put(c, remote_path: str, text: str) -> None:
     sftp.close()
 
 
-def _sudo(c) -> str:
-    t = run(c, "sudo -n true 2>&1 && echo NOPASSWD || echo NEEDPASS")
-    return "sudo -n" if "NOPASSWD" in t else f"echo {PASSWORD} | sudo -S"
-
-
 def install() -> None:
     c = connect()
-    sudo = _sudo(c)
+    sudo = sudo_prefix(c)
     print("sudo:", "passwordless" if sudo == "sudo -n" else "via password")
 
     print("=== upload installer ===")
@@ -178,7 +190,7 @@ def install() -> None:
     _put(c, remote, INSTALL_SH)
 
     print("=== run installer (this takes a minute) ===")
-    print(run(c, f"chmod +x {remote} && {sudo} SPOTIFY_DEVICE_NAME={DEVICE_NAME} bash {remote}",
+    print(run(c, f"chmod +x {remote} && {sudo} SPOTIFY_DEVICE_NAME={shlex.quote(DEVICE_NAME)} bash {remote}",
               timeout=300))
 
     print("=== service status ===")
@@ -193,17 +205,18 @@ def install() -> None:
 
 def auth_start() -> None:
     c = connect()
+    su = sudo_prefix(c)
     print("=== stopping the systemd service ===")
-    print(run(c, "sudo -n systemctl stop go-librespot; sleep 1; echo stopped"))
+    print(run(c, f"{su} systemctl stop go-librespot; sleep 1; echo stopped"))
 
     print("=== writing the interactive config ===")
     _put(c, "/tmp/gl-config.yml", CONFIG_INTERACTIVE)
-    print(run(c, "sudo -n cp /tmp/gl-config.yml /etc/go-librespot/config.yml && "
-                 "sudo -n rm -f /var/lib/go-librespot/state.json && echo config-ok"))
+    print(run(c, f"{su} cp /tmp/gl-config.yml /etc/go-librespot/config.yml && "
+                 f"{su} rm -f /var/lib/go-librespot/state.json && echo config-ok"))
 
     print("=== starting go-librespot in interactive mode ===")
-    run(c, "sudo -n rm -f /var/lib/go-librespot/oauth.log; "
-           "sudo -n bash -c 'HOME=/var/lib/go-librespot XDG_CONFIG_HOME=/var/lib/go-librespot "
+    run(c, f"{su} rm -f /var/lib/go-librespot/oauth.log; "
+           f"{su} bash -c 'HOME=/var/lib/go-librespot XDG_CONFIG_HOME=/var/lib/go-librespot "
            "setsid /opt/go-librespot/go-librespot --config_dir /etc/go-librespot "
            "> /var/lib/go-librespot/oauth.log 2>&1 < /dev/null &'; echo started")
 
@@ -211,7 +224,7 @@ def auth_start() -> None:
     url, log = "", ""
     for _ in range(15):
         time.sleep(2)
-        log = run(c, "sudo -n cat /var/lib/go-librespot/oauth.log 2>/dev/null")
+        log = run(c, f"{su} cat /var/lib/go-librespot/oauth.log 2>/dev/null")
         for line in log.splitlines():
             if "accounts.spotify.com/authorize" in line:
                 url = line[line.find("https://accounts.spotify.com"):].strip().strip('"')
@@ -231,15 +244,19 @@ def auth_start() -> None:
 
 
 def auth_complete(callback_url: str) -> None:
+    if not _CALLBACK_RE.match(callback_url):
+        raise SystemExit("callback_url must look like "
+                         "http://127.0.0.1:PORT/login?code=... (the loopback redirect).")
     c = connect()
+    su = sudo_prefix(c)
     print("=== delivering the code to the local OAuth server ===")
-    print(run(c, f'curl -s -m 20 "{callback_url}"; echo "[curl done]"'))
+    print(run(c, f'curl -s -m 20 {shlex.quote(callback_url)}; echo "[curl done]"'))
 
     print("=== waiting for the authentication result ===")
     ok, log = False, ""
     for _ in range(10):
         time.sleep(2)
-        log = run(c, "sudo -n tail -n 25 /var/lib/go-librespot/oauth.log 2>/dev/null")
+        log = run(c, f"{su} tail -n 25 /var/lib/go-librespot/oauth.log 2>/dev/null")
         low = log.lower()
         if "failed" in low and "exchanging" in low:
             break
@@ -254,16 +271,16 @@ def auth_complete(callback_url: str) -> None:
         return
 
     print("=== stopping the manual process ===")
-    print(run(c, "sudo -n pkill -f '/opt/go-librespot/go-librespot' 2>/dev/null; "
-                 "sleep 2; sudo -n rm -f /etc/go-librespot/lockfile; echo killed"))
+    print(run(c, f"{su} pkill -f '/opt/go-librespot/go-librespot' 2>/dev/null; "
+                 f"sleep 2; {su} rm -f /etc/go-librespot/lockfile; echo killed"))
 
     print("=== writing the final config (reuses saved credentials) ===")
     _put(c, "/tmp/gl-final.yml", CONFIG_FINAL)
-    print(run(c, "sudo -n cp /tmp/gl-final.yml /etc/go-librespot/config.yml && echo config-ok"))
+    print(run(c, f"{su} cp /tmp/gl-final.yml /etc/go-librespot/config.yml && echo config-ok"))
 
     print("=== restarting the systemd service ===")
-    print(run(c, "sudo -n systemctl restart go-librespot; sleep 8; systemctl is-active go-librespot"))
-    print(run(c, "sudo -n journalctl -u go-librespot -n 20 --no-pager | tail -20"))
+    print(run(c, f"{su} systemctl restart go-librespot; sleep 8; systemctl is-active go-librespot"))
+    print(run(c, f"{su} journalctl -u go-librespot -n 20 --no-pager | tail -20"))
     c.close()
     print("\n=== RESULT === OK (authenticated, systemd persistent)")
 
