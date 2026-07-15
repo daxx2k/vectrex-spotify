@@ -1,0 +1,150 @@
+# Vectrex Spotify — a Spotify Connect player for a 1982 vector console
+
+Turn a **1982 Vectrex** into a full **Spotify Connect** player using a **Raspberry Pi
+Zero W + [PiTrex](https://github.com/gtoal/pitrex)**: music on the console's own speaker,
+vector graphics on the CRT (track text + a spinning 3D Spotify logo), and joystick
+controls — all from **one binary that owns the single shared DAC**.
+
+> Status: ✅ working.
+
+The whole trick: the Vectrex uses **one DAC for both beam-drawing and audio**, on a
+**single-core ARMv6** Pi — so audio and visuals are interleaved by hand inside one
+real-time loop. Drawing a frame is a short, bounded audio mute; the samples that would
+have played during the draw are dropped so playback stays time-synced instead of drifting.
+
+---
+
+## Hardware
+
+- **Vectrex** console (1982)
+- **Raspberry Pi Zero W** (Rev 1.1, ARMv6) running Raspberry Pi OS Lite (32-bit)
+- **PiTrex** cartridge/interface board (with the PiTrex libraries built on the Pi)
+- A Spotify **Premium** account (required by Spotify Connect / go-librespot)
+
+> ARMv6 note: classic Raspotify does **not** run on a Pi Zero W v1.1 + recent Debian.
+> This project uses **[go-librespot](https://github.com/devgianlu/go-librespot)** instead.
+
+## Repo layout
+
+```
+vectrex_av.c                    # THE binary: RT audio DAC loop + interleaved vector drawing + input
+nowplaying_poll.py              # metadata sidecar (runs on the Pi): go-librespot /status -> /tmp/vx_nowplaying.txt
+setup_spotify.py                # go-librespot: install + one-time OAuth (install / auth-start / auth-complete)
+deploy_av.py                    # AV binary: build + install systemd units (build / install)
+pi_ssh.py                       # reliable SSH to the Pi (IPv4 / IPv6 link-local), shared by both CLIs
+config.template.json            # copy to config.json (gitignored) and fill in
+requirements.txt                # host-side Python deps
+```
+
+## Setup
+
+### 1. Flash the SD card
+
+Use [Raspberry Pi Imager](https://www.raspberrypi.com/software/):
+- **OS:** Raspberry Pi OS Lite (32-bit)
+- In the Imager's advanced settings (gear icon), set the **hostname**, **enable SSH**,
+  and your **WiFi** (SSID/password/country). Use a dedicated SD, separate from any
+  bare-metal games card.
+
+### 2. Fill in local config
+
+```bash
+cp config.template.json config.json      # config.json is gitignored — never committed
+```
+| Field | Example | Notes |
+|-------|---------|-------|
+| `wifi.ssid` / `wifi.password` / `wifi.country` | `YOUR_WIFI_SSID` / … / `GB` | your network |
+| `pi.hostname` / `pi.username` / `pi.password` | `vectrex-spotify` / `pi` / … | SSH login |
+| `spotify.deviceName` | `Vectrex` | name shown in the Spotify app |
+| `hardware.model` | `zerow` | `zerow` = Pi Zero W v1.1 (ARMv6) · `zero2w` = Pi Zero 2 W |
+
+### 3. Install host tooling
+
+```bash
+pip install -r requirements.txt
+```
+`pi_ssh.py` reaches the Pi over mDNS (`vectrex-pi.local`) or IPv6 link-local. If mDNS is
+flaky on Windows, set `VX_PI_ADDR="fe80::…%<ifindex>"` (find it with `ping vectrex-pi.local`).
+Override the login with `VX_PI_USER` / `VX_PI_PASS` if you changed it.
+
+### 4. Deploy Spotify Connect (go-librespot)
+
+```bash
+python setup_spotify.py install     # installs go-librespot + systemd unit on the Pi
+```
+If your network blocks local (zeroconf) discovery, log in once via interactive OAuth:
+```bash
+python setup_spotify.py auth-start                       # prints a Spotify authorization link
+# open the link, approve, copy the redirect URL from the browser, then:
+python setup_spotify.py auth-complete "http://127.0.0.1:PORT/login?code=..."
+```
+After this, go-librespot reconnects from the saved state on every boot (no re-login).
+
+### 5. Build & install the AV binary + services
+
+```bash
+python deploy_av.py build vectrex_av.c vectrex_av_new
+python deploy_av.py install         # installs vectrex-audio + vectrex-nowplaying units
+```
+Open Spotify on your phone → pick **Vectrex** as the device → press play.
+
+## Controls (joystick 1)
+
+- **Button 1 / 2 / 3** — previous / play-pause / next
+- **Button 4** — cycle visual mode (LOGO+TEXT → TEXT → BIG LOGO+TEXT → BIG LOGO → OFF)
+- **Joystick up/down** — volume · **left/right** — toggle text scroll
+- In **full-screen-logo** mode the joystick instead **tumbles the 3D logo** (orientation
+  persists back into LOGO+TEXT). Idle/ready shows a small spinning coin + "System Ready…".
+
+## Runtime parameters (env vars for `vectrex_av`)
+
+| Var | Default | Meaning |
+|-----|---------|---------|
+| `VX_RATE` | `8000` | DAC output sample rate (Hz) |
+| `VX_GAIN` | `1.5` | gain before 8-bit conversion (live volume is via go-librespot) |
+| `VX_PRIO` | `20` | `SCHED_FIFO` priority of the RT player |
+| `VX_MARGIN_US` | `15` | spin margin (µs) |
+| `VX_DRAW_MODE` | `always` | `always` = draw while playing (~5% buzz) · `paused` = draw only when paused |
+| `VX_DRAW_HZ` | `25` | interleave cadence; higher = brighter text + more buzz |
+| `VX_BRIGHT` | `110` | raster brightness (0–127) |
+| `VX_VIZ_MODE` | `1` (LOGO+TEXT) | initial visual mode |
+| `VX_IDLE_CAP_Y` | — | vertical position of the idle "System Ready…" caption |
+| `VX_FILL_W` / `VX_XS_MAX` / `VX_XS_MIN` | `115` / `120` / `34` | text scale-to-fill-width tuning |
+
+**Redeploy after editing `vectrex_av.c`:**
+```bash
+python deploy_av.py build vectrex_av.c vectrex_av_new
+python pi_ssh.py "sudo cp /home/<user>/vectrex_av_new /home/<user>/vectrex_av; sudo systemctl restart vectrex-audio vectrex-nowplaying"
+```
+Always restart **both** `vectrex-audio` and `vectrex-nowplaying`, or the on-screen text goes stale.
+
+**Health check:**
+```bash
+python pi_ssh.py "sudo journalctl -u vectrex-audio -n 20 --no-pager | grep -aE 'TEL|CTRL'"
+```
+`under_1s`/`tot` ≈ 0 with visuals off means clean audio.
+
+## How it works (short version)
+
+`go-librespot` decodes Spotify audio and writes raw PCM to a FIFO. `vectrex_av` reads the
+FIFO into a lock-free ring buffer and, on a `SCHED_FIFO` real-time thread, streams 8-bit
+mono samples to the Vectrex DAC at 8 kHz (8 kHz — not higher — because a higher wake-up
+rate starves the decoder on the single ARMv6 core). Periodically it interleaves a short
+vector-draw (text + 3D logo) on the same DAC. A non-RT thread polls go-librespot's HTTP
+API (`nowplaying_poll.py` → `/tmp/vx_nowplaying.txt`) for metadata and performs volume /
+transport actions, so the RT thread never blocks on the network.
+
+## Security notes
+
+- **`config.json` is gitignored** — it holds your WiFi credentials and Pi login. Only
+  `config.template.json` (placeholders) is tracked. Never commit real credentials.
+- The scripts default the Pi login to `vectrex` — **change it** and/or set
+  `VX_PI_USER` / `VX_PI_PASS` (`pi_ssh.py` reads them).
+- Spotify auth state lives on the Pi under `/etc/go-librespot/` and `/var/lib/go-librespot/`
+  — it is never committed.
+
+## Credits & license
+
+Built on [PiTrex](https://github.com/gtoal/pitrex) and
+[go-librespot](https://github.com/devgianlu/go-librespot). Spotify is a trademark of
+Spotify AB; this is an unofficial hobby project. Licensed under the [MIT License](LICENSE).

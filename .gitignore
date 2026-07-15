@@ -1,0 +1,34 @@
+# --- Secrets / local config (NEVER commit) ---
+config.json
+*.local.json
+state.json
+config.yml
+credentials.json
+*.pem
+*.key
+.env
+.env.*
+
+# --- Build artifacts ---
+*.o
+*.a
+*.so
+*.out
+vectrex_av
+vectrex_av_new
+a.out
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+.idea/
+.vscode/

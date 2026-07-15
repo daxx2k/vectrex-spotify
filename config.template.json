@@ -1,0 +1,24 @@
+{
+  "_comment": "Copy to config.json and fill in your WiFi + Pi login (config.json is gitignored).",
+  "wifi": {
+    "ssid": "YOUR_WIFI_SSID",
+    "password": "YOUR_WIFI_PASSWORD",
+    "country": "GB"
+  },
+  "pi": {
+    "hostname": "vectrex-spotify",
+    "username": "pi",
+    "password": "CHOOSE_A_PASSWORD"
+  },
+  "spotify": {
+    "deviceName": "Vectrex"
+  },
+  "audio": {
+    "_comment": "vectrex = internal speaker (8kHz, phone quality) | headphone | usb | bluetooth",
+    "output": "vectrex"
+  },
+  "hardware": {
+    "_comment": "zerow = Pi Zero W v1.1 ARMv6 (our hardware) | zero2w = Pi Zero 2 W",
+    "model": "zerow"
+  }
+}
