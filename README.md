@@ -1,5 +1,7 @@
 # Vectrex Spotify — a Spotify Connect player for a 1982 vector console
 
+[![Buy me a coffee](https://img.shields.io/badge/Buy_me_a_coffee-Support_my_projects-FFDD00?logo=buymeacoffee&logoColor=000000)](https://buymeacoffee.com/daxx2k)
+
 Turn a **1982 Vectrex** into a full **Spotify Connect** player using a **Raspberry Pi
 Zero W + [PiTrex](https://github.com/gtoal/pitrex)**: music on the console's own speaker,
 vector graphics on the CRT (track text + a spinning 3D Spotify logo), and joystick
