@@ -68,8 +68,14 @@ The deploy scripts **read `config.json` at runtime** (`pi.hostname`, `pi.usernam
 ```bash
 pip install -r requirements.txt
 ```
-`pi_ssh.py` reaches the Pi over mDNS (`<hostname>.local`) or IPv6 link-local. If mDNS is
-flaky on Windows, set `VX_PI_ADDR="fe80::…%<ifindex>"` (find it with `ping vectrex-pi.local`).
+`pi_ssh.py` reaches the Pi over mDNS (`<hostname>.local`) or IPv6 link-local.
+If Windows cannot resolve `<hostname>.local`, use the Pi's numeric IPv4 address without editing any Python files. In the same PowerShell session, before running `setup_spotify.py` or `deploy_av.py`:
+
+```powershell
+$env:VX_PI_ADDR = '192.168.1.42'  # replace with your Pi's actual IP address
+```
+
+`VX_PI_ADDR` also accepts an IPv6 link-local address with its interface scope (for example, `fe80::…%<ifindex>`).
 
 **Authentication:** the Pi password comes from `config.json` (`pi.password`) or
 `VX_PI_PASS`; if neither is set, SSH **key/agent** auth is used. There is no built-in
@@ -91,6 +97,16 @@ python setup_spotify.py auth-complete "http://127.0.0.1:PORT/login?code=..."
 After this, go-librespot reconnects from the saved state on every boot (no re-login).
 
 ### 5. Build & install the AV binary + services
+
+Before running the deploy commands, SSH into the Pi as the same user configured in `pi.username`. Follow the [PiTrex build prerequisites](https://github.com/gtoal/pitrex#developing-on-pitrex) on the Pi. The deploy script expects the PiTrex checkout at `~/pitrex` (under `/home/<pi.username>`), not `~/src/pitrex`.
+
+```bash
+# Only if you don't already have a checkout at ~/pitrex:
+git clone https://github.com/gtoal/pitrex.git ~/pitrex
+make -C ~/pitrex/hello_world -f Makefile.raspbian pitrexLib
+```
+
+If you already have a checkout elsewhere, place or symlink it at `~/pitrex` instead of cloning it again. Once the build succeeds, run these commands from the Vectrex Spotify repo on your computer:
 
 ```bash
 python deploy_av.py build vectrex_av.c vectrex_av_new
