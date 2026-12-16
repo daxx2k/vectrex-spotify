@@ -1,0 +1,39 @@
+<!doctype html><meta charset="utf-8"><title>VX starting</title>
+<script>
+(async () => {
+  const audio = new Audio();
+  const types = ['audio/mp4; codecs="mp4a.40.2"', 'audio/webm; codecs="opus"'];
+  async function check(system) {
+    if (!window.isSecureContext) return 'insecure';
+    if (!navigator.requestMediaKeySystemAccess) return 'no-eme';
+    try {
+      await navigator.requestMediaKeySystemAccess(system, types.map(contentType => ({
+        audioCapabilities: [{contentType}], sessionTypes: ['temporary']
+      })));
+      return 'available';
+    } catch (err) { return err.name; }
+  }
+  const timeout = () => new Promise(resolve => setTimeout(() => resolve('timeout'), 30000));
+  const [widevine, clear] = await Promise.all(['com.widevine.alpha','org.w3.clearkey']
+    .map(s => Promise.race([check(s), timeout()])));
+  document.title = 'VX EME ' + widevine + ' ' + clear;
+  const support = types.map(t => audio.canPlayType(t) || 'no').join(',');
+  async function decode(data) {
+    try {
+      const ctx = new OfflineAudioContext(1, 44100, 44100);
+      const bytes = Uint8Array.from(atob(data), x => x.charCodeAt(0));
+      const out = await ctx.decodeAudioData(bytes.buffer);
+      return out.duration > 0.1 && out.getChannelData(0).some(x => Math.abs(x) > 0.01)
+        ? out.length + 'frames' : 'empty';
+    } catch(e) { return e.name; }
+  }
+  const decoded = [];
+  for (const sample of ['@AAC@', '@OPUS@']) {
+    decoded.push(await Promise.race([decode(sample), timeout()]));
+  }
+  document.title = 'VX done widevine=' + widevine + ' clear=' + clear +
+    ' secure=' + window.isSecureContext + ' mse=' + !!window.MediaSource +
+    ' audio=' + support +
+    ' decoded-aac,opus=' + decoded.join(',');
+})().catch(e => document.title = 'VX done error=' + e.name);
+</script>
