@@ -5,7 +5,7 @@ title+artist+status to a small file the AV binary reads on a NON-RT thread.
 The RT audio loop must NEVER do this HTTP/file I/O -- this process is the only
 thing that talks to the go-librespot API for now-playing metadata.
 
-Endpoint (go-librespot 0.7.4): GET http://127.0.0.1:3678/status
+Endpoint (go-librespot 0.10.8): GET http://127.0.0.1:3678/status
 Fields used: track.name, track.artist_names[], paused, stopped.
 
 Out file (atomic temp+rename), e.g. /tmp/vx_nowplaying.txt:
@@ -25,6 +25,8 @@ Env: VX_API (default http://127.0.0.1:3678/status), VX_NP_FILE (default
 from __future__ import annotations
 import json
 import os
+import subprocess
+import threading
 import sys
 import time
 import unicodedata
@@ -104,7 +106,42 @@ def write_atomic(text: str) -> None:
         raise
 
 
+def stop_if_refused(line: str) -> bool:
+    # v0.10.8 counts consecutive refusals, resetting on a playable track.
+    # Ignore track titles, historical errors and a transfer that already recovered.
+    if 'level=info msg="3 audio keys refused in a row, waiting ' not in line:
+        return False
+    with urllib.request.urlopen(API, timeout=2) as response:
+        state = json.load(response)
+    if not state.get("buffering") or state.get("stopped"):
+        return False
+    url = API.rsplit("/", 1)[0] + "/player/stop"
+    with urllib.request.urlopen(url, data=b"", timeout=4):
+        return True
+
+
+def watch_refusals() -> None:
+    # Keep journal I/O outside both the display poll and the real-time DAC loop.
+    try:
+        with subprocess.Popen(
+            ["journalctl", "--quiet", "--follow", "--lines=0", "--output=cat",
+             "--unit=go-librespot.service", "_COMM=go-librespot"],
+            stdout=subprocess.PIPE, text=True, errors="replace",
+        ) as journal:
+            for line in journal.stdout:
+                try:
+                    if stop_if_refused(line):
+                        print("Stopped playback after three Spotify audio key refusals.", flush=True)
+                except (OSError, ValueError) as exc:
+                    print(f"Playback guard: {exc}", file=sys.stderr)
+        print("Playback guard lost journal access", file=sys.stderr)
+    except OSError as exc:
+        print(f"Playback guard unavailable: {exc}", file=sys.stderr)
+
+
 def main() -> None:
+    if os.environ.get("VX_SKIP_GUARD", "1") == "1" and API == "http://127.0.0.1:3678/status":
+        threading.Thread(target=watch_refusals, daemon=True).start()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     last_text = None
     # Last known-good metadata, preserved across transient API failures so the

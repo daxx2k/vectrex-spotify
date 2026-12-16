@@ -110,7 +110,7 @@ If you already have a checkout elsewhere, place or symlink it at `~/pitrex` inst
 
 ```bash
 python deploy_av.py build vectrex_av.c vectrex_av_new
-python deploy_av.py install         # installs vectrex-audio + vectrex-nowplaying units
+python deploy_av.py install         # promotes vectrex_av_new and installs the units
 ```
 Open Spotify on your phone → pick **Vectrex** as the device → press play.
 
@@ -140,9 +140,27 @@ Open Spotify on your phone → pick **Vectrex** as the device → press play.
 **Redeploy after editing `vectrex_av.c`:**
 ```bash
 python deploy_av.py build vectrex_av.c vectrex_av_new
-python pi_ssh.py "sudo cp /home/<user>/vectrex_av_new /home/<user>/vectrex_av; sudo systemctl restart vectrex-audio vectrex-nowplaying"
+python deploy_av.py install
 ```
 Always restart **both** `vectrex-audio` and `vectrex-nowplaying`, or the on-screen text goes stale.
+
+The installer keeps the previous binary as `~/vectrex_av.previous` and checks that
+the running bridge actually opens the FIFO. If the log ends at `v_init()`, inspect
+the PiTrex setup before troubleshooting Spotify.
+
+**Playback and skipped tracks**
+
+The installer pins go-librespot v0.10.8 and routes stereo s16le PCM to
+`/tmp/spotify.fifo`. The control API listens on 127.0.0.1:3678. Finish step 5
+before starting playback. An existing Pi with the same pipe and API settings
+can keep its saved credentials. Installing the new sidecar alone requires
+go-librespot v0.10.8 for the skip guard.
+
+The now-playing service watches new go-librespot journal messages. After three
+consecutive audio key refusals it requests Stop if the player is still buffering.
+This limits unwanted skips. It cannot make Spotify authorize a refused track.
+The service user needs journal access (typically via the adm group). Set
+`VX_SKIP_GUARD=0` in the now-playing service environment to disable the guard.
 
 **Health check:**
 ```bash

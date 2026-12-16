@@ -141,9 +141,14 @@ def connect(timeout: int = 60) -> paramiko.SSHClient:
     raise SystemExit(f"Unable to connect to {HOSTNAME}: {last}")
 
 
-def run(c: paramiko.SSHClient, cmd: str, timeout: int = 60) -> str:
+def run(c: paramiko.SSHClient, cmd: str, timeout: int = 60, *, check: bool = False) -> str:
     _, o, e = c.exec_command(cmd, timeout=timeout)
-    return o.read().decode(errors="replace") + e.read().decode(errors="replace")
+    output = o.read().decode(errors="replace") + e.read().decode(errors="replace")
+    if check:
+        status = o.channel.recv_exit_status()
+        if status:
+            raise SystemExit(f"Remote operation failed (exit {status}): {output}")
+    return output
 
 
 def sudo_prefix(c: paramiko.SSHClient) -> str:
