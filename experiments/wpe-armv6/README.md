@@ -13,7 +13,13 @@ JSC_useJIT=false ./vxweb probe-test.html
 
 Run unprivileged in a session with XDG_RUNTIME_DIR, the WPE helper executables, bubblewrap, xdg-dbus-proxy and the GStreamer codecs available. The hardware test used Clang targeting arm-linux-gnueabihf and unpacked Raspbian packages with transient read-only mounts for WPE helpers and xdg-dbus-proxy. The Makefile is an alternative for a provisioned Linux build environment. No production service needs to change.
 
-Exit 3 means the page completed without reporting Widevine access. Exit 2 indicates a browser failure or watchdog timeout. Exit 0 only indicates a positive key-system capability response. Check the decoded frame counts independently. No result here verifies Spotify playback.
+Exit 3 means the page completed without reporting Widevine access. Exit 2 indicates a browser failure or watchdog timeout. Exit 0 requires Widevine access, MediaKeys creation and attachment to an audio element. Check the decoded frame counts independently. No result here verifies Spotify playback.
+
+## Experimental engine cross-build
+
+From this directory on Windows run `python fetch.py ../../../vx-eme` and then `.\build.ps1` with a running Linux Docker engine. The fetcher verifies the [WPE release](https://wpewebkit.org/release/wpewebkit-2.48.1.html) and Raspbian trixie ARMv6 packages against their pinned hashes. The Docker volume vx-wpe-2481 holds the Linux build tree and incremental Ninja state. Output goes to ../../../vx-eme/out. Check docker.log for startup problems and build.log for CMake or compilation errors. The script only stages an archive and does not deploy to the Pi.
+
+This first build enables EME and explicitly leaves Thunder disabled. It isolates the JavaScript API check from provider availability. Expect no Widevine support from that configuration alone. Use the same offline probe before and after changing the engine. Keep the packaged browser and its helpers together. Never replace system libraries or use this experimental browser for account login.
 
 ## Pi Zero W results
 
@@ -21,7 +27,7 @@ The native shell and web process ran without CPU emulation. On the first audio r
 
 ```text
 settings MSE=1 EME=1
-VX done widevine=no-eme clear=no-eme secure=true mse=true audio=probably,probably decoded-aac,opus=10241frames,11025frames
+VX done widevine=no-eme clear=no-eme secure=true mse=true eme=false audio=probably,probably decoded-aac,opus=10241frames,11025frames
 ```
 
 Both offline buffers contained non-silent samples. The GStreamer warning about missing FDK AAC did not prevent decoding the AAC fixture. This test does not measure sustained real-time throughput.

@@ -7,9 +7,16 @@
     if (!window.isSecureContext) return 'insecure';
     if (!navigator.requestMediaKeySystemAccess) return 'no-eme';
     try {
-      await navigator.requestMediaKeySystemAccess(system, types.map(contentType => ({
+      const access = await navigator.requestMediaKeySystemAccess(system, types.map(contentType => ({
         audioCapabilities: [{contentType}], sessionTypes: ['temporary']
       })));
+      try {
+        const keys = await access.createMediaKeys();
+        if (!keys) return 'empty-keys';
+        const element = new Audio();
+        await element.setMediaKeys(keys);
+        await element.setMediaKeys(null);
+      } catch (err) { return 'init-' + err.name; }
       return 'available';
     } catch (err) { return err.name; }
   }
@@ -33,6 +40,7 @@
   }
   document.title = 'VX done widevine=' + widevine + ' clear=' + clear +
     ' secure=' + window.isSecureContext + ' mse=' + !!window.MediaSource +
+    ' eme=' + (typeof navigator.requestMediaKeySystemAccess === 'function') +
     ' audio=' + support +
     ' decoded-aac,opus=' + decoded.join(',');
 })().catch(e => document.title = 'VX done error=' + e.name);
